@@ -21,6 +21,14 @@
 #define JAM_SELFCHECK 0
 #endif
 
+#if defined(_MSC_VER)
+#define JAM_INLINE __inline
+#elif defined(__GNUC__)
+#define JAM_INLINE __inline__
+#else
+#define JAM_INLINE
+#endif
+
 #define VERSION_TAG "May/96"
 
 static unsigned char  *dic_name;
@@ -29,6 +37,7 @@ static unsigned short *dic_dad;
 static unsigned char  *key;
 static unsigned char  *in_buf;
 static unsigned char  *out_buf;
+static unsigned char phrase_buf[DIC_SIZE];
 static unsigned char  *mem_block = NULL;
 
 static FILE *source_fp = NULL;
@@ -55,8 +64,8 @@ static int tagged = 0;
 static int pure_char = 0;
 
 static int read_code(void);
-static int read_bits(int len);
-static unsigned char write_string(int code);
+static JAM_INLINE int read_bits(int len);
+static JAM_INLINE unsigned char write_string(int code);
 static void shrink(void);
 
 static unsigned int crc16(const unsigned char *data, int len)
@@ -77,11 +86,16 @@ static unsigned int crc16(const unsigned char *data, int len)
     return (unsigned int)(crc & 0xffffUL);
 }
 
-static int read_in_byte(void)
+static void fill_input(void)
+{
+    in_len = (int)fread(in_buf, 1, (size_t)buf_size, source_fp);
+    in_pos = 0;
+}
+
+static JAM_INLINE int read_in_byte(void)
 {
     if (in_pos == in_len) {
-        in_len = (int)fread(in_buf, 1, (size_t)buf_size, source_fp);
-        in_pos = 0;
+        fill_input();
         if (in_len <= 0)
             return EOF;
     }
@@ -97,11 +111,25 @@ static void flush_output(void)
     }
 }
 
-static void write_out_byte(int c)
+static JAM_INLINE void write_out_byte(int c)
 {
     if (out_pos == buf_size)
         flush_output();
     out_buf[out_pos++] = (unsigned char)c;
+}
+
+static JAM_INLINE void write_out_data(const unsigned char *data, int len)
+{
+    while (len > 0) {
+        int space = buf_size - out_pos;
+        int n = (len < space) ? len : space;
+        memcpy(out_buf + out_pos, data, (size_t)n);
+        out_pos += n;
+        data += n;
+        len -= n;
+        if (out_pos == buf_size)
+            flush_output();
+    }
 }
 
 static unsigned char decrypt_byte(unsigned char c)
@@ -122,7 +150,7 @@ static unsigned char decrypt_byte(unsigned char c)
     return p;
 }
 
-static int read_bits(int len)
+static JAM_INLINE int read_bits(int len)
 {
     int c;
 
@@ -201,95 +229,94 @@ static int read_code(void)
     return val;
 }
 
-static unsigned char write_string(int code)
+static JAM_INLINE unsigned char write_string(int code)
 {
     unsigned char c;
     int i = code;
+    int pos = DIC_SIZE;
 
     while (dic_dad[i] != NIL) {
-        int j = (int)dic_dad[i];
-        dic_son[j] = (unsigned short)i;
-        i = j;
+        phrase_buf[--pos] = dic_name[i];
+        i = (int)dic_dad[i];
     }
     c = dic_name[i];
-
-    do {
-        int j = (int)dic_son[i];
-        dic_son[i] = NIL;
-        write_out_byte((int)dic_name[i]);
-        i = j;
-    } while (i != NIL);
-
+    phrase_buf[--pos] = c;
+    write_out_data(phrase_buf + pos, DIC_SIZE - pos);
     return c;
 }
 
 static void shrink(void)
 {
+    unsigned short *son = dic_son;
+    unsigned short *dad = dic_dad;
+    unsigned char *name = dic_name;
     int i, j, k;
+    int avail = available;
 
     /* Step one: mark leaves, reconstruct the tree structure, and
        transform the tree to well-formed. */
-    for (i = available - 1; i >= FST_CODE; i--) {
-        j = (int)dic_dad[i];
-        if (dic_son[j] == NIL)
-            dic_son[j] = UNUSED;
-        if (dic_son[i] == NIL) {
-            dic_son[i] = UNUSED;
-            if (i < available)
-                available = i;
+    for (i = avail - 1; i >= FST_CODE; i--) {
+        j = (int)dad[i];
+        if (son[j] == NIL)
+            son[j] = UNUSED;
+        if (son[i] == NIL) {
+            son[i] = UNUSED;
+            if (i < avail)
+                avail = i;
             continue;
         }
-        if (dic_son[i] == UNUSED)
-            dic_son[i] = NIL;
-        if (dic_son[j] == UNUSED)
-            dic_son[j] = NIL;
-        dic_dad[i] = dic_son[j]; /* 'dad' is used as 'next' here */
-        dic_son[j] = (unsigned short)i;
+        if (son[i] == UNUSED)
+            son[i] = NIL;
+        if (son[j] == UNUSED)
+            son[j] = NIL;
+        dad[i] = son[j];
+        son[j] = (unsigned short)i;
     }
     for (i = 0; i < FST_CODE; i++) {
-        if (dic_son[i] == UNUSED)
-            dic_son[i] = NIL;
+        if (son[i] == UNUSED)
+            son[i] = NIL;
     }
 
     /* Step two: move unused nodes to the end of the array. */
     i = 0;
-    while (i < available) {
-        j = (int)dic_son[i];
-        if (j != NIL && j > available) {
-            dic_name[available] = dic_name[j];
-            dic_son[available] = dic_son[j];
-            dic_dad[available] = dic_dad[j];
-            dic_son[i] = (unsigned short)available;
-            dic_son[j] = UNUSED;
+    while (i < avail) {
+        j = (int)son[i];
+        if (j != NIL && j > avail) {
+            name[avail] = name[j];
+            son[avail] = son[j];
+            dad[avail] = dad[j];
+            son[i] = (unsigned short)avail;
+            son[j] = UNUSED;
             do {
-                available++;
-            } while (dic_son[available] != UNUSED);
+                avail++;
+            } while (son[avail] != UNUSED);
         }
 
-        j = (int)dic_dad[i];
-        if (j != NIL && j > available) {
-            dic_name[available] = dic_name[j];
-            dic_son[available] = dic_son[j];
-            dic_dad[available] = dic_dad[j];
-            dic_dad[i] = (unsigned short)available;
-            dic_son[j] = UNUSED;
+        j = (int)dad[i];
+        if (j != NIL && j > avail) {
+            name[avail] = name[j];
+            son[avail] = son[j];
+            dad[avail] = dad[j];
+            dad[i] = (unsigned short)avail;
+            son[j] = UNUSED;
             do {
-                available++;
-            } while (dic_son[available] != UNUSED);
+                avail++;
+            } while (son[avail] != UNUSED);
         }
         i++;
     }
 
     /* Step three: transform the tree back to its original form. */
-    for (i = 0; i < available; i++) {
-        j = (int)dic_son[i];
-        dic_son[i] = NIL;
+    for (i = 0; i < avail; i++) {
+        j = (int)son[i];
+        son[i] = NIL;
         while (j != NIL) {
-            k = (int)dic_dad[j];
-            dic_dad[j] = (unsigned short)i;
+            k = (int)dad[j];
+            dad[j] = (unsigned short)i;
             j = k;
         }
     }
+    available = avail;
 }
 
 static int allocate_memory(void)

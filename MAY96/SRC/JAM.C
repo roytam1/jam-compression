@@ -27,6 +27,14 @@
 #define JAM_SELFCHECK 0
 #endif
 
+#if defined(_MSC_VER)
+#define JAM_INLINE __inline
+#elif defined(__GNUC__)
+#define JAM_INLINE __inline__
+#else
+#define JAM_INLINE
+#endif
+
 #define VERSION_TAG "May/96"
 
 /* Dictionary arrays are laid out in one block of 5 bytes per entry,
@@ -66,7 +74,7 @@ static int ref_len = 0;
 /* Number of compressed payload bytes produced. */
 static unsigned long out_bytes = 0;
 
-static void write_bits(int val, int len);
+static JAM_INLINE void write_bits(int val, int len);
 static void write_code(int val);
 static void shrink(void);
 
@@ -88,11 +96,16 @@ static unsigned int crc16(const unsigned char *data, int len)
     return (unsigned int)(crc & 0xffffUL);
 }
 
-static int read_byte(void)
+static void fill_input(void)
+{
+    in_len = (int)fread(in_buf, 1, (size_t)buf_size, source_fp);
+    in_pos = 0;
+}
+
+static JAM_INLINE int read_byte(void)
 {
     if (in_pos == in_len) {
-        in_len = (int)fread(in_buf, 1, (size_t)buf_size, source_fp);
-        in_pos = 0;
+        fill_input();
         if (in_len <= 0)
             return EOF;
     }
@@ -107,7 +120,7 @@ static void flush_output(void)
     }
 }
 
-static void write_byte(int c)
+static JAM_INLINE void write_byte(int c)
 {
     if (out_pos == buf_size)
         flush_output();
@@ -132,7 +145,7 @@ static unsigned char encrypt_byte(unsigned char c)
     return out;
 }
 
-static void write_bits(int val, int len)
+static JAM_INLINE void write_bits(int val, int len)
 {
     bitbuf = (bitbuf << len) | (unsigned long)val;
     bits += len;
@@ -216,59 +229,64 @@ static void write_code(int val)
 
 static void shrink(void)
 {
+    unsigned short *son = dic_son;
+    unsigned short *next = dic_next;
+    unsigned char *name = dic_name;
     int i, j;
+    int avail = available;
 
     /* Step one: delete all leaves and reconstruct the tree structure. */
-    for (i = 0; i < available; i++) {
-        j = (int)dic_son[i];
+    for (i = 0; i < avail; i++) {
+        j = (int)son[i];
         if (j == UNUSED)
             continue;
-        while (j != NIL && dic_son[j] == NIL) {
-            dic_son[j] = UNUSED;
-            j = (int)dic_next[j];
+        while (j != NIL && son[j] == NIL) {
+            son[j] = UNUSED;
+            j = (int)next[j];
         }
-        dic_son[i] = (unsigned short)j;
+        son[i] = (unsigned short)j;
 
-        j = (int)dic_next[i];
-        while (j != NIL && dic_son[j] == NIL) {
-            dic_son[j] = UNUSED;
-            j = (int)dic_next[j];
+        j = (int)next[i];
+        while (j != NIL && son[j] == NIL) {
+            son[j] = UNUSED;
+            j = (int)next[j];
         }
-        dic_next[i] = (unsigned short)j;
+        next[i] = (unsigned short)j;
     }
 
-    available = FST_CODE;
-    while (dic_son[available] != UNUSED)
-        available++;
+    avail = FST_CODE;
+    while (son[avail] != UNUSED)
+        avail++;
 
     /* Step two: move unused nodes to the end of the array. */
     i = 0;
-    while (i < available) {
-        j = (int)dic_son[i];
-        if (j != NIL && j > available) {
-            dic_name[available] = dic_name[j];
-            dic_son[available] = dic_son[j];
-            dic_next[available] = dic_next[j];
-            dic_son[i] = (unsigned short)available;
-            dic_son[j] = UNUSED;
+    while (i < avail) {
+        j = (int)son[i];
+        if (j != NIL && j > avail) {
+            name[avail] = name[j];
+            son[avail] = son[j];
+            next[avail] = next[j];
+            son[i] = (unsigned short)avail;
+            son[j] = UNUSED;
             do {
-                available++;
-            } while (dic_son[available] != UNUSED);
+                avail++;
+            } while (son[avail] != UNUSED);
         }
 
-        j = (int)dic_next[i];
-        if (j != NIL && j > available) {
-            dic_name[available] = dic_name[j];
-            dic_son[available] = dic_son[j];
-            dic_next[available] = dic_next[j];
-            dic_next[i] = (unsigned short)available;
-            dic_son[j] = UNUSED;
+        j = (int)next[i];
+        if (j != NIL && j > avail) {
+            name[avail] = name[j];
+            son[avail] = son[j];
+            next[avail] = next[j];
+            next[i] = (unsigned short)avail;
+            son[j] = UNUSED;
             do {
-                available++;
-            } while (dic_son[available] != UNUSED);
+                avail++;
+            } while (son[avail] != UNUSED);
         }
         i++;
     }
+    available = avail;
 }
 
 static int allocate_memory(void)
@@ -397,6 +415,8 @@ int main(int argc, char *argv[])
     unsigned long source_len = 0;
     unsigned int header_crc = 0;
     FILE *test_fp;
+    unsigned char *dname;
+    unsigned short *dson, *dnext;
 
     if (argc != 3 && argc != 4) {
         puts("small utility for file compression");
@@ -416,6 +436,9 @@ int main(int argc, char *argv[])
         puts("Fail to allocate memory.");
         return 1;
     }
+    dname = dic_name;
+    dson = dic_son;
+    dnext = dic_next;
 
     if (encrypted) {
         for (i = 0; i < key_len; i++)
@@ -487,8 +510,8 @@ int main(int argc, char *argv[])
 
     /* Clear dictionary. */
     for (i = 0; i < FST_CODE; i++) {
-        dic_son[i] = NIL;
-        dic_next[i] = NIL;
+        dson[i] = NIL;
+        dnext[i] = NIL;
     }
 
     printf("0%%");
@@ -506,13 +529,13 @@ int main(int argc, char *argv[])
             break;
         source_read++;
 
-        idx = (int)dic_son[code];
+        idx = (int)dson[code];
         j = NIL;
         while (idx != NIL) {
-            if (dic_name[idx] == (unsigned char)k)
+            if (dname[idx] == (unsigned char)k)
                 break;
             j = idx;
-            idx = (int)dic_next[idx];
+            idx = (int)dnext[idx];
         }
 
         if (idx != NIL) {
@@ -522,13 +545,13 @@ int main(int argc, char *argv[])
 
         write_code(code);
         if (available < DIC_SIZE) {
-            dic_name[available] = (unsigned char)k;
-            dic_son[available] = NIL;
-            dic_next[available] = NIL;
+            dname[available] = (unsigned char)k;
+            dson[available] = NIL;
+            dnext[available] = NIL;
             if (j == NIL)
-                dic_son[code] = (unsigned short)available;
+                dson[code] = (unsigned short)available;
             else
-                dic_next[j] = (unsigned short)available;
+                dnext[j] = (unsigned short)available;
             if (available == (1 << code_len))
                 code_len++;
             available++;
