@@ -1,0 +1,122 @@
+                               JAM/UNJAM manual
+
+Jam/unjam is a small utility for file compression and decompression.  It is not
+designed to compete with the widely used professional archiver such as PKZIP
+2.04g, ARJ 2.50 or LHA 2.13.  Jam/unjam is not a full-fledged archiver and can
+only compress one file at a time.  Jam/unjam use less than 50 kb of memory
+while giving satisfactory compression rate at a fast speed - almost as fast as
+PKZIP (normal compression).  The professional archivers are all memory hungry -
+PKZIP uses more than 250 kb, ARJ about 290 kb, LHA about 300 kb, and RAR uses
+even more.
+
+The usage of jam/unjam is very simple.  To compress a file, use the syntax:
+
+                        jam <source_file> <target_file>
+
+such as:
+
+                              jam readme.txt abc
+
+To decompress a file, use the syntax:
+
+                      unjam <compressed_file> <new_file>
+
+such as:
+
+                             unjam abc readme.txt
+
+If output file exists, you'll be prompted to overwrite.  Answer by hit 'y' or
+'n'.
+
+You can encrypt a file by providing a key, such as:
+
+                     jam readme.txt abc averylongpassword
+
+and recover to original file by the same key:
+
+                    unjam abc readme.txt averylongpassword
+
+Note that the key is case-sensitive.  There's no means to recover the original
+file from the encrypted compressed file if that key is forgotten.
+
+That's all.  Hope you'll like it.  Just try it out!
+
+-----------------------------------
+
+Other features:
+
+. Smart I/O buffering
+Jam/unjam has its own buffer for file I/O.  Thus obviate the need of external
+disk cache such as SmartDrive.  When memory is abundant, jam/unjam will use
+larger memory as buffer to speed up file I/O.  When free memory is as low as 48
+kb, small file I/O buffer will be used.  Compression rate will not be affected
+by the size of the buffers.
+
+. Tamper sensitive
+Jam/unjam will perform a fast self-check before compressing a file.  If the
+program file is modified, such as by a virus, it will report immediately to the
+user.
+
+-------------------------------------
+
+Release history:
+
+Feb/96:  The debut of jam/unjam.  Written for a public
+         database system, for data backup and restore,
+         with data encryption.
+
+May/96:  First public, independent release.  Slightly better
+         compression rate. Features added: smart I/O
+         buffering, tamper-sensitive.  Not compatible with
+         the previous release.
+
+Aug/96:  Slightly better compression rate.  Not compatible
+         with previous releases.
+
+The latter two versions are freeware - free for
+non-profitable usage.  The Feb/96 version has been
+designated to use within its host system, CCDB.
+
+-------------------------------------
+
+Development kit:
+
+A development kit is included in this package.
+
+-------------------------------------
+
+Algorithm:  (see source code directory for detailed documents)
+
+This section is for tech-staff.  Ordinary users may skip
+this section as the content here is irrelevant to the usage
+of JAM/UNJAM.
+
+The basic algorithm used in JAM/UNJAM is LZ78.  While most
+of the widely used archivers use variations of LZ77.
+JAM/UNJAM uses a 8k (8192 entries) dictionary.  It yield a
+much better compression rate than the original LZ78 or the
+later LZW method.  No recursive procedures are used in the
+utility so that the memory used remains constant and is
+irrelevant to the size and nature of the input file.
+
+The JAMKIT uses exactly the same algorithm as JAM/UNJAM
+May/96 version, but with a 4k-entry dictionary.
+
+The method of encryption used in JAM/UNJAM is a variation of
+XOR.  The password is not stored in the compressed file.
+The CRC (16bit) value is stored for the decompressor to
+decide if the password given is correct.  Encryption is not
+provided in the JAMKIT.
+
+------------------------------------------------------------
+
+Contacting the author
+
+If you have any questions or comments concerning this package,
+please feel free to contact me.  I can be reached via email:
+
+                               wjiang@xmu.edu.cn
+
+W. Jiang.
+(November 1996)
+

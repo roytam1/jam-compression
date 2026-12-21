@@ -1,0 +1,72 @@
+                     --- The encryption scheme of Jam ---
+
+The encryption of Jam is just an auxiliary feature.  I'm not sure it will remain
+secure if a resourceful hacker is determined to break it.  Use professional
+encryptors if your data is really sensitive.  The following is the encryption
+algorithm.  Since it is a "symmetry" algorithm, the decrypting process can be
+easily deduced.
+
+Suppose the key is an n-byte string:
+
+                             k[1], k[2], ..., k[n]
+
+where k[i] (i=1, 2, ..., n) is of type "unsigned char".
+
+The "plain text" comes out from the code refiner (see SOURCE.DOC).  The
+following two procedures produce the cyphertext:
+
+
+init_encrptor:
+
+   veil=0;                            /* veil is of type unsigned char */
+   for (key_i=1; key_i<=n; key_i++)   /* key_i is of type int */
+      veil^=k[key_i];
+   key_i=1;
+   fog=0;                             /* fog is of type unsigned char */
+
+
+encrypting process:
+
+while (plain_text_is_not_exhausted)
+   c=next_character_from_plain_text;
+   fog^=c^veil^k[key_i];
+   output fog;   /* output cypher text */
+   fog=c;
+   k[key_i]+=key_i;   /* overflowing bit, if there is one, is discarded */
+   key_i++;
+   if (key_i>n) key_i=1;
+end while;
+
+
+A 16-bit CRC of the key string is put into the header of jammed file so the
+Unjam program can decide whether the key provided is a correct one.  In rare
+circumstances (one out of tens of thousand), the Unjam program might fail to
+recognize a false key.  But the decoder will sooner or later find the file
+can't be decoded and reports "bad code".
+
+
+The process of calculating the 16-bit CRC:
+
+   long CrcAccum=0;
+   int i;
+   for (i=1; i<=n; i++)
+   {  int j;
+      CrcAccum |= k[i];
+      for (j=0; j<8; j++)
+      {  CrcAccum <<= 1;
+         if (CrcAccum & 0x01000000)
+            CrcAccum ^= 0x01102100;  /* CRC-CCITT */
+      }
+      CrcAccum &= 0x00ffff00;
+   }
+   CrcAccum >>= 8;
+
+The lowest and second lowest bytes are output to the header, respectively.
+
+If you have any comments on the encryption scheme, please write me via email:
+wjiang@xmu.edu.cn.
+
+Thanks,
+
+W. Jiang.
+

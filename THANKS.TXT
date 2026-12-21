@@ -1,0 +1,22 @@
+
+I'd like to express thanks to Mr. Jeff Gilchrist, who enthusiastically devotes
+time and effort to test and evaluate data compression utilities and publishes
+reports monthly.  Jam/Unjam is luckily among the test pool.  Mr. Gilchrist can
+be reached via email at:
+
+                               jeffg@nbnet.nb.ca
+
+I would also like to express thanks to Youjian Wang (yjwang@xmu.edu.cn) and
+Peter Hubinsky (hubak@elf.stuba.sk).  They contribute their ardor and energy in
+maintaining a collection of archivers, which includes this utility.
+
+Special compliments go to Greg Flint, who reports some occasional bizarre
+results of the August/96 version.  That directly lead to trapping and fixing
+of a bug in the decoder.  Mr. Flint can be reached at:
+
+                           afc@klaatu.cc.purdue.edu
+
+
+W. Jiang.
+(November 1996)
+

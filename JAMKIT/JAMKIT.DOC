@@ -1,0 +1,158 @@
+
+This is a software package providing facilities for general purpose data
+compression and decompression.  The following explains their interfaces,
+followed by an example illustrating the usage of this package.
+
+This package contains 5 files:
+
+                 jamkit.doc      -- this file
+                 jamkitt.lib     -- jamkit in tiny model
+                 jamkits.lib     -- jamkit in small model
+                 comp.c          -- example program for file compression
+                 decomp.c        -- example program for file decompression
+
+
+
+
+                      ----------------------------------
+                        Interface for data compression
+                      ----------------------------------
+
+
+int reset_jam(void);
+int dump_data(unsigned char *data_buf, int length);
+int get_code(unsigned char *code_buf, int buf_size,
+             int *code_size, int *exhausted);
+int end_jam(unsigned char *code_buf, int *code_size);
+
+
+Call reset_jam to initiate the JAM machine.  The call will allocate 16kb (16384
+bytes) of memory.  0 is returned for ok, 3 for fail to allocate memory.  If
+this function is called a second time, 5 is returned for not closing the jam
+yet.  An end_jam call will free that memory.
+
+Call dump_data to provide the machine with source data to be compressed.  The
+two parameters give the location of the data and its length.  After providing
+source data, you should repeatedly call get_code to get compressed data of the
+source data until source data is exhausted by the compression machine before
+dumping another load of source data.  The return value: 0 for success, 1 for
+JAM machine not resetted, and 7 for previously dumped data not exhausted.
+
+Call get_code to get the compressed data of previously dumped source data.  The
+first parameter provide the compression machine a buffer to put the compressed
+data.  The second parameter specifies to size of that buffer.  The third and
+fourth parameters are for the JAM machine to return length of compressed data
+filled in that buffer and the bytes of source data compressed in the source
+data buffer.  If the third parameter's value, after the function returned
+successfully, is less than the size of the code buffer, the dumped data is
+exhausted and you can dump another load of data or close the JAM machine.  The
+return value:  0 for success, 1 for JAM machine not resetted.
+
+Call end_jam to free and terminate the JAM machine.  The buffer, code_buf,
+should have at least 5 bytes space and 5 bytes are enough.  It is used for the
+compression machine to flush last remaining bits of compressed data.  The
+second parameter code_size, filled by the function, gives the actual remaining
+bytes of code returned.  The returned value of the call: 0 for success, 1 for
+JAM machine not resetted, and 7 for data not exhausted yet.
+
+
+
+
+                     ------------------------------------
+                       Interface for data decompression
+                     ------------------------------------
+
+
+int reset_unjam(void);
+int dump_code(unsigned char *code_buf, int length);
+int get_data(unsigned char *data_buf, int buf_size,
+             int *data_size, int *exhausted);
+int end_unjam(void);
+
+
+Call reset_unjam to reset the UNJAM machine.  As reset_jam, the call will
+allocate 16 kb of memory.  0 is returned for success, 3 for memory allocation
+error.  Another call of reset_unjam before end_unjam will return 6 for not
+closing the unjam yet.  An end_unjam call will free that memory.
+
+Call the dump_code to provide the machine with compressed data.  The two
+parameters provide the site and length of the dumped code. 0 is returned for
+success, 2 for unjam not initiated, and 8 for previously dumped code not
+exhausted yet.
+
+Call get_data repeatedly to get decompressed data.  The first two parameters
+provide a buffer to hold decompressed data.  The last two parameters are filled
+by the function reporting length of decompressed data and exhausted bytes in
+the code buffer.  The returned value:  0 for success, 2 for UNJAM not resetted,
+and 4 for corrupted code encountered in the code buffer.  When 0 is returned
+and the decompressed data do not fill the data buffer fully, the code buffer is
+exhausted and you can dump another load of code or close the UNJAM machine.
+When 4 is returned, the data_size and exhausted means data decompressed and
+code processed just before the bad code.  When an error is returned, you should
+not use dump_code or get_data any more, use end_unjam to close the machine.
+
+Call end_unjam to close the machine.  The next reset_unjam will fail if you
+don't use end_unjam to close the machine.  return value: 0 for success, 2 for
+unjam not previously initiated at all, and 8 for dumped code not exhausted.
+
+
+
+                        ------------------------------
+                          Meaning of returned values
+                        ------------------------------
+
+  0:  ok
+  1:  jam not initiated
+  2:  unjam not initiated
+  3:  fail to allocate memory
+  4:  bad code
+  5:  jam not closed
+  6:  unjam not closed
+  7:  data not exhausted
+  8:  code not exhausted
+
+
+
+                            -----------
+                              Example
+                            -----------
+
+Two simple examples are given to show the usage of the jamkit.  The one
+"comp.c" compresses a file and the other "decomp.c" decompresses it.  To
+compile the files in small memory model, issue the following command:
+
+               tcc comp.c jamkits.lib
+               tcc decomp.c jamkits.lib
+
+To compile in large model, issue the following command instead:
+
+               tcc -ml comp.c jamkitl.lib
+               tcc -ml decomp.c jamkitl.lib
+
+Tcc defaults in SMALL mode.  The option "-ml" tells the compiler to compile in
+LARGE mode.
+
+
+                           ------------------------
+                             Distribution/Contact
+                           ------------------------
+
+You may distribute this package freely, providing that it is delivered in its
+original form.
+
+If you have any question or comment about this kit, contact me via email:
+
+                              wjiang@xmu.edu.cn.
+
+Thanks.
+
+W. Jiang,
+June 10, 1996.
+
+
+
+PS.
+
+You can find the source of Jam/Unjam in the same package, so this kit is not
+necessary now.  - W. Jiang, November 1996.
+
