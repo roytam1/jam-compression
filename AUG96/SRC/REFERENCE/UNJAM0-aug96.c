@@ -1,5 +1,5 @@
 #include <stdio.h>
-#include <alloc.h>
+#include <stdlib.h>
 
 #define dic_size     8192
 #define base          256
@@ -20,28 +20,33 @@ FILE *source, *target;
 long bitbuf=0, bits=0;
 int code_len=9, code, available=fst_code-1;
 int mapped=0, tagged=0, pure_char=0;
+#ifdef UNJAM_AUG96
+/* August 1996 JAM adaptively reflects dictionary codes. */
+static unsigned long code_cost_a=0, code_cost_b=0;
+#endif
 
 int read_code(void);
+int finish_code(int val);
 int read_bits(int len);
 unsigned char write_string(int code);
 int shrink();
 
-main(int argc, char *argv[])
+int main(int argc, char *argv[])
 {
-  int  old_code=nil, i, j;
+  int  old_code=nil, i;
   unsigned char c;
 
   if (argc!=3)
   {
      printf("usage: unjam jamfile newfile");
-     return;
+     return 1;
   }
 
   dic=(dic_item*)malloc(dic_size*sizeof(dic_item));
   if (dic==NULL)
   {
     printf("fail to allocate memory");
-    return;
+    return 1;
   }
 
   source=fopen(argv[1], "rb");
@@ -49,16 +54,16 @@ main(int argc, char *argv[])
   {
     printf("fail to open source file.");
     free(dic);
-    return;
+    return 1;
   }
 
   target=fopen(argv[2], "wb");
-  if (source==NULL)
+  if (target==NULL)
   {
     printf("fail to open target file.");
     fclose(source);
     free(dic);
-    return;
+    return 1;
   }
 
 #ifdef UNJAM
@@ -103,14 +108,20 @@ main(int argc, char *argv[])
         while (available<=(1<<(code_len-1))) code_len--;
         available--;
         old_code=nil;
+#ifdef UNJAM_AUG96
+        code_cost_a=code_cost_b=0;
+#endif
      }
   }
   free(dic);
   fclose(target);
   fclose(source);
   if (code!=EOF)
+  {
     printf("Bad code.");
-  return;
+    return 1;
+  }
+  return 0;
 }
 
 /* ----------------------- routines ------------------------ */
@@ -123,17 +134,17 @@ int read_code(void)
     if (!mapped)
     { if (val<=available)  /* unshifted */
       { if (val+available+1<1<<code_len)  /* but shiftable */ mapped=1;
-        return val;
+        return finish_code(val);
       }
-      val-=available+1; tagged=1; pure_char=1; return val;
+      val-=available+1; tagged=1; pure_char=1; return finish_code(val);
     }
     else  /* mapped */
     { mapped=0;
       if (val<=available-base)  /* unshifted */
       { if (val+available+1-base<1<<code_len) mapped=1;
-        return val+base;
+        return finish_code(val+base);
       }
-      val-=available+1-base; tagged=1; pure_char=1; return val+base;
+      val-=available+1-base; tagged=1; pure_char=1; return finish_code(val+base);
     }
   }
   else  /* tagged */
@@ -149,9 +160,41 @@ int read_code(void)
         { val-=available-base+1; tagged=1; pure_char=1; }
         else
           if (val+available+1-base<1<<code_len) mapped=1;
-        return val+base;
+        return finish_code(val+base);
       }
     }
+}
+
+int finish_code(int val)
+{
+#ifdef UNJAM_AUG96
+   int original, alternate;
+
+   if (val < fst_code || val == EOF)
+      return val;
+
+   original = val;
+   alternate = available - val + 257;
+   if (code_cost_b < code_cost_a)
+   {
+      val = alternate;
+      code_cost_a += (unsigned long)alternate;
+      code_cost_b += (unsigned long)original;
+   }
+   else
+   {
+      code_cost_a += (unsigned long)original;
+      code_cost_b += (unsigned long)alternate;
+   }
+
+   /* Keep the counters small, as the original DOS code does. */
+   if (code_cost_a > 0x11170UL || code_cost_b > 0x11170UL)
+   {
+      code_cost_a >>= 1;
+      code_cost_b >>= 1;
+   }
+#endif
+   return val;
 }
 
 int read_bits(int len)
@@ -243,6 +286,5 @@ int shrink()
     }
   }
 
-  return;
+  return 0;
 }
-

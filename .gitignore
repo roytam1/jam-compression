@@ -1,0 +1,15 @@
+# MSVC6 / NMAKE build outputs
+**/BIN/WIN32/
+**/MSVC6/Release/
+**/MSVC6/Debug/
+*.OBJ
+*.EXE
+*.PDB
+*.ILK
+*.PCH
+*.NCB
+*.OPT
+*.PLG
+*.APS
+*.BSC
+*.SBR
