@@ -5,6 +5,11 @@
  * sources (now in SRC/REFERENCE) plus the documented header/encryption
  * and I/O buffering behaviour.  Ported to portable C suitable for
  * Microsoft Visual C++ 6.0 (Win32 console application).
+ *
+ * When compiled with JAM_ENHANCED, also decodes the enhanced format
+ * extension (header flag bit 0x04): 4-byte original length followed by an
+ * adaptive arithmetic-coded LZ78 code stream.  Original May/96 and Aug/96
+ * streams remain supported in both builds.
  */
 
 #include <stdio.h>
@@ -29,6 +34,18 @@
 #define JAM_INLINE
 #endif
 
+#ifdef JAM_ENHANCED
+#if defined(_MSC_VER)
+typedef unsigned __int64 jam_u64;
+#elif defined(__GNUC__)
+typedef unsigned long long jam_u64;
+#else
+typedef unsigned long jam_u64;
+#endif
+#define ENH_MAX_TOTAL 16384UL
+#define ENH_EOF       NIL
+#endif
+
 #define VERSION_TAG "May/96"
 
 static unsigned char  *dic_name;
@@ -38,6 +55,9 @@ static unsigned char  *key;
 static unsigned char  *in_buf;
 static unsigned char  *out_buf;
 static unsigned char phrase_buf[DIC_SIZE];
+#ifdef JAM_ENHANCED
+static int phrase_len = 0;
+#endif
 static unsigned char  *mem_block = NULL;
 
 static FILE *source_fp = NULL;
@@ -62,6 +82,21 @@ static int available = FST_CODE - 1; /* 256 */
 static int mapped = 0;
 static int tagged = 0;
 static int pure_char = 0;
+
+#ifdef JAM_ENHANCED
+/* Adaptive arithmetic model and decoder for the enhanced format. */
+static unsigned short enh_freq[DIC_SIZE];
+static unsigned long enh_tree[DIC_SIZE + 1];
+static unsigned long enh_seen_tree[DIC_SIZE + 1];
+static unsigned long enh_total = 0;
+static int enh_distinct = 0;
+static int enh_range = 0;
+static unsigned long ac_dec_low = 0;
+static unsigned long ac_dec_high = 0xFFFFFFFFUL;
+static unsigned long ac_dec_value = 0;
+static int dec_curbyte = 0;
+static int dec_bitsleft = 0;
+#endif
 
 static int read_code(void);
 static JAM_INLINE int read_bits(int len);
@@ -149,6 +184,232 @@ static unsigned char decrypt_byte(unsigned char c)
     }
     return p;
 }
+
+#ifdef JAM_ENHANCED
+static int enh_read_payload_byte(void)
+{
+    int c = read_in_byte();
+    if (c == EOF)
+        return EOF;
+    if (encrypted)
+        c = (int)decrypt_byte((unsigned char)c);
+    return c;
+}
+
+static int enh_get_bit(void)
+{
+    int bit;
+
+    if (dec_bitsleft == 0) {
+        int c = enh_read_payload_byte();
+        dec_curbyte = (c == EOF) ? 0 : c;
+        dec_bitsleft = 8;
+    }
+    bit = (dec_curbyte >> 7) & 1;
+    dec_curbyte = (dec_curbyte << 1) & 0xff;
+    dec_bitsleft--;
+    return bit;
+}
+
+static void enh_tree_add(int pos, unsigned long delta)
+{
+    for (; pos <= DIC_SIZE; pos += pos & -pos)
+        enh_tree[pos] += delta;
+}
+
+static unsigned long enh_tree_sum(int pos)
+{
+    unsigned long s = 0;
+    for (; pos > 0; pos -= pos & -pos)
+        s += enh_tree[pos];
+    return s;
+}
+
+static void enh_seen_add(int pos, unsigned long delta)
+{
+    for (; pos <= DIC_SIZE; pos += pos & -pos)
+        enh_seen_tree[pos] += delta;
+}
+
+static unsigned long enh_seen_sum(int pos)
+{
+    unsigned long s = 0;
+    for (; pos > 0; pos -= pos & -pos)
+        s += enh_seen_tree[pos];
+    return s;
+}
+
+static void enh_model_set_range(int range)
+{
+    if (range < enh_range) {
+        int i;
+        for (i = range; i < enh_range; i++) {
+            if (enh_freq[i] != 0) {
+                enh_total -= enh_freq[i];
+                enh_tree_add(i + 1, 0UL - (unsigned long)enh_freq[i]);
+                enh_seen_add(i + 1, 0UL - 1UL);
+                enh_freq[i] = 0;
+                enh_distinct--;
+            }
+        }
+        enh_range = range;
+    } else if (range > enh_range) {
+        enh_range = range;
+    }
+}
+
+static void enh_model_rescale(void)
+{
+    int i;
+    unsigned long total = 0;
+
+    memset(enh_tree, 0, sizeof(enh_tree));
+    for (i = 0; i < enh_range; i++) {
+        if (enh_freq[i] != 0) {
+            enh_freq[i] = (unsigned short)((enh_freq[i] + 1) >> 1);
+            total += enh_freq[i];
+            enh_tree_add(i + 1, enh_freq[i]);
+        }
+    }
+    enh_total = total;
+}
+
+static void enh_model_update(int sym, int was_unseen)
+{
+    if (was_unseen) {
+        enh_freq[sym] = 1;
+        enh_distinct++;
+        enh_seen_add(sym + 1, 1UL);
+    } else {
+        enh_freq[sym]++;
+    }
+    enh_total++;
+    enh_tree_add(sym + 1, 1UL);
+    if (enh_total > ENH_MAX_TOTAL)
+        enh_model_rescale();
+}
+
+static int enh_tree_find(unsigned long target, unsigned long *cum_low)
+{
+    int pos = 0;
+    int bit = DIC_SIZE;
+    unsigned long sum = 0;
+
+    for (; bit > 0; bit >>= 1) {
+        int next = pos + bit;
+        if (next <= DIC_SIZE && sum + enh_tree[next] <= target) {
+            pos = next;
+            sum += enh_tree[next];
+        }
+    }
+    *cum_low = sum;
+    return pos;
+}
+
+static int enh_find_unseen(unsigned long rank, int range)
+{
+    int lo = 0;
+    int hi = range - 1;
+
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        unsigned long seen_up_to = enh_seen_sum(mid + 1);
+        unsigned long unseen_up_to = (unsigned long)(mid + 1) - seen_up_to;
+        if (unseen_up_to > rank)
+            hi = mid;
+        else
+            lo = mid + 1;
+    }
+    return lo;
+}
+
+static unsigned long enh_ac_get(unsigned long total)
+{
+    jam_u64 range = (jam_u64)ac_dec_high - (jam_u64)ac_dec_low + 1;
+    jam_u64 scaled = ((((jam_u64)(ac_dec_value - ac_dec_low) + 1) * total)
+                      - 1) / range;
+    return (unsigned long)scaled;
+}
+
+static void enh_ac_update(unsigned long cum_low, unsigned long cum_high,
+                          unsigned long total)
+{
+    jam_u64 range = (jam_u64)ac_dec_high - (jam_u64)ac_dec_low + 1;
+
+    ac_dec_high = ac_dec_low
+                + (unsigned long)((range * cum_high) / total) - 1;
+    ac_dec_low = ac_dec_low
+               + (unsigned long)((range * cum_low) / total);
+
+    for (;;) {
+        if (ac_dec_high < 0x80000000UL) {
+            /* no adjustment needed */
+        } else if (ac_dec_low >= 0x80000000UL) {
+            ac_dec_value -= 0x80000000UL;
+            ac_dec_low -= 0x80000000UL;
+            ac_dec_high -= 0x80000000UL;
+        } else if (ac_dec_low >= 0x40000000UL && ac_dec_high < 0xC0000000UL) {
+            ac_dec_value -= 0x40000000UL;
+            ac_dec_low -= 0x40000000UL;
+            ac_dec_high -= 0x40000000UL;
+        } else {
+            break;
+        }
+        ac_dec_low <<= 1;
+        ac_dec_high = (ac_dec_high << 1) | 1UL;
+        ac_dec_value = (ac_dec_value << 1) | (unsigned long)enh_get_bit();
+    }
+}
+
+static void enh_decoder_init(void)
+{
+    int i;
+
+    memset(enh_freq, 0, sizeof(enh_freq));
+    memset(enh_tree, 0, sizeof(enh_tree));
+    memset(enh_seen_tree, 0, sizeof(enh_seen_tree));
+    enh_total = 0;
+    enh_distinct = 0;
+    enh_range = 0;
+    ac_dec_low = 0;
+    ac_dec_high = 0xFFFFFFFFUL;
+    ac_dec_value = 0;
+    dec_curbyte = 0;
+    dec_bitsleft = 0;
+    for (i = 0; i < 32; i++)
+        ac_dec_value = (ac_dec_value << 1) | (unsigned long)enh_get_bit();
+}
+
+static int enh_decode_symbol(void)
+{
+    int range = available + 1;
+    unsigned long unseen;
+    unsigned long total_mass;
+    unsigned long scaled;
+    int sym;
+
+    enh_model_set_range(range);
+    unseen = (unsigned long)(range - enh_distinct);
+    total_mass = enh_total + unseen;
+    scaled = enh_ac_get(total_mass);
+
+    if (scaled >= enh_total) {
+        unsigned long rank;
+        enh_ac_update(enh_total, total_mass, total_mass);
+        rank = enh_ac_get(unseen);
+        enh_ac_update(rank, rank + 1UL, unseen);
+        sym = enh_find_unseen(rank, range);
+        enh_model_update(sym, 1);
+    } else {
+        unsigned long cum_low;
+        sym = enh_tree_find(scaled, &cum_low);
+        enh_ac_update(cum_low, cum_low + enh_freq[sym], total_mass);
+        enh_model_update(sym, 0);
+    }
+    return sym;
+}
+
+#endif
 
 static JAM_INLINE int read_bits(int len)
 {
@@ -241,7 +502,12 @@ static JAM_INLINE unsigned char write_string(int code)
     }
     c = dic_name[i];
     phrase_buf[--pos] = c;
+#ifdef JAM_ENHANCED
+    phrase_len = DIC_SIZE - pos;
+    write_out_data(phrase_buf + pos, phrase_len);
+#else
     write_out_data(phrase_buf + pos, DIC_SIZE - pos);
+#endif
     return c;
 }
 
@@ -446,6 +712,11 @@ int main(int argc, char *argv[])
     unsigned int calc_crc;
     unsigned long source_len = 0;
     FILE *test_fp;
+#ifdef JAM_ENHANCED
+    int enhanced;
+    unsigned long original_len = 0;
+    unsigned long out_total = 0;
+#endif
 
     if (argc != 3 && argc != 4) {
         puts("extraction utility for jam " VERSION_TAG);
@@ -493,7 +764,11 @@ int main(int argc, char *argv[])
     }
 
     flag = read_in_byte();
+#ifdef JAM_ENHANCED
+    if (flag == EOF || (flag & 0xF8) != 0) {
+#else
     if (flag == EOF || (flag & 0xFC) != 0) {
+#endif
         puts("Not a jammed file.");
         fclose(source_fp);
         free(mem_block);
@@ -506,6 +781,14 @@ int main(int argc, char *argv[])
         header_crc = (unsigned int)(unsigned char)low
                    | ((unsigned int)(unsigned char)high << 8);
     }
+#ifdef JAM_ENHANCED
+    if (flag & 4) {
+        for (i = 0; i < 4; i++) {
+            int b = read_in_byte();
+            original_len |= ((unsigned long)(unsigned char)b) << (8 * i);
+        }
+    }
+#endif
 
     encrypted = (flag & 2) ? 1 : 0;
     if (encrypted) {
@@ -573,6 +856,10 @@ int main(int argc, char *argv[])
         return 0;
     }
 
+#ifdef JAM_ENHANCED
+    enhanced = (flag & 4) ? 1 : 0;
+#endif
+
     /* Clear the dictionary. */
     for (i = 0; i < FST_CODE; i++) {
         dic_name[i] = (unsigned char)i;
@@ -581,20 +868,48 @@ int main(int argc, char *argv[])
     }
 
     printf("0%%");
+#ifdef JAM_ENHANCED
+    if (enhanced)
+        enh_decoder_init();
+#endif
 
     for (;;) {
         unsigned char c;
 
-        code = read_code();
-        if (code == EOF || code == NIL || code > available)
-            break;
+#ifdef JAM_ENHANCED
+        if (enhanced) {
+            int sym = enh_decode_symbol();
+            code = sym;
+            if (code == NIL || code > available)
+                break;
+        } else
+#endif
+        {
+            code = read_code();
+            if (code == EOF || code == NIL || code > available)
+                break;
+        }
 
         if (code < available || old_code == NIL) {
             c = write_string(code);
+#ifdef JAM_ENHANCED
+            if (enhanced)
+                out_total += (unsigned long)phrase_len;
+#endif
         } else {
             c = write_string(old_code);
             write_out_byte((int)c);
+#ifdef JAM_ENHANCED
+            if (enhanced)
+                out_total += (unsigned long)phrase_len + 1UL;
+#endif
         }
+#ifdef JAM_ENHANCED
+        if (enhanced && out_total >= original_len) {
+            code = (out_total == original_len) ? EOF : NIL;
+            break;
+        }
+#endif
 
         if (old_code != NIL) {
             dic_name[available] = c;

@@ -68,7 +68,7 @@ JAM/UNJAM pair for each format:
   The Aug/96 version adds the adaptive code/complement selection before the
   code refiner, reconstructed from `AUG96/LST/*.lst`.
 
-Both source ports implement the complete documented file format:
+Both source ports implement the complete documented legacy file format:
 
 * 3-byte header: flag byte (copy bit and encryption bit), then the 16-bit
   password CRC (or zero when not encrypted).
@@ -79,6 +79,45 @@ Both source ports implement the complete documented file format:
   output is not smaller than the input.
 * Dynamically sized I/O buffers with the same reduction-on-low-memory
   behaviour (8192 down to 256 bytes).
+
+### Enhanced compression extension
+
+Enhanced support is compiled in only when `JAM_ENHANCED` is defined for
+**both** JAM and UNJAM (for example, `cl /DJAM_ENHANCED ...`).  Without the
+macro, the enhanced format code is excluded entirely, flag bit `0x04` is
+rejected as before, and JAM writes the legacy format.
+
+When built with `JAM_ENHANCED`, enhanced compression is opt-in via the `-e`
+option:
+
+```
+jam -e <source_file> <target_file> [password]
+```
+
+Default `jam` output in either build stays in the legacy May/96/Aug/96
+format and can be unpacked by the original DOS UNJAM binaries.  With `-e`,
+JAM writes an enhanced compressed stream marked by header flag bit `0x04`:
+
+* A 4-byte little-endian original file length follows the 3-byte header
+  (unencrypted, like the rest of the header).
+* The LZ78 dictionary/code sequence is unchanged, so dictionary evolution
+  matches the original algorithm, but the code stream is entropy-coded with
+  an adaptive arithmetic coder using an active-range Laplace model (seen
+  symbols use adaptive frequencies; unseen symbols use a uniform rank among
+  unseen symbols for the current dictionary range).
+* Encryption still applies to the compressed payload bytes following the
+  header, using the same XOR scheme.
+* Copy fallback keeps the original 3-byte legacy header (flag bit `0x04`
+  clear), so incompressible files remain readable by the original UNJAM.
+* For inputs up to 64 KiB, enhanced mode also computes the legacy encoding
+  and keeps the smaller of the two, preventing small files from growing due
+  to the extra 4-byte length field.
+
+The updated UNJAM decodes both the original May/96/Aug/96 streams and the
+enhanced stream.  Existing compressed files remain compatible.  Enhanced
+files (flag `0x04`) are rejected as `Not a jammed file.` by the original DOS
+UNJAM binaries, so they require the updated UNJAM; default `jam` output
+does not have this limitation.
 
 The DOS `.COM` self-check compared a CRC stored in the last two bytes of the
 executable.  A Win32 `.EXE` does not carry that trailing CRC, so the
@@ -114,12 +153,18 @@ AUG96\BIN\WIN32\UNJAM.EXE
 The sources use only C89-compatible constructs and standard C library I/O,
 so they also compile with other C compilers.
 
-Usage is unchanged:
+Usage:
 
 ```
 jam <source_file> <target_file> [password]
+jam -e <source_file> <target_file> [password]
 unjam <compressed_file> <new_file> [password]
 ```
+
+Without `-e`, `jam` writes the legacy format compatible with the original
+DOS UNJAM.  With `-e` (available in builds with `JAM_ENHANCED`), it writes
+the enhanced compressed format, which is read by the updated UNJAM built
+with `JAM_ENHANCED`.
 
 ## JAMKIT
 
